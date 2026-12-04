@@ -1,0 +1,771 @@
+"""
+Laboratório Interativo — Demo 3: Detecção de Fraude em Pagamentos (o que 100% esconde)
+MBA Cyber Security (FIAP) — AI & Robotics Trends
+
+Pronto para deploy gratuito no Streamlit Community Cloud (share.streamlit.io).
+"""
+
+from __future__ import annotations
+
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import streamlit as st
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    f1_score,
+    precision_score,
+    recall_score,
+)
+from sklearn.model_selection import train_test_split
+from sklearn.tree import DecisionTreeClassifier
+
+DATA_URL = (
+    "https://raw.githubusercontent.com/ahirtonlopes/"
+    "AI-and-Robotics-Trends/main/Datasets/payment_fraud.csv"
+)
+
+
+def find_or_download_dataset() -> Path:
+    here = Path(__file__).resolve().parent
+    parents = here.parents
+    candidates = [
+        here / "payment_fraud.csv",
+        here / "Datasets" / "payment_fraud.csv",
+        parents[2] / "Datasets" / "payment_fraud.csv" if len(parents) >= 3 else here / "payment_fraud.csv",
+        Path("/tmp/payment_fraud.csv"),
+    ]
+    for p in candidates:
+        if p.exists():
+            return p
+    target = Path("/tmp/payment_fraud.csv")
+    urllib.request.urlretrieve(DATA_URL, target)
+    return target
+
+
+@st.cache_data(show_spinner="Carregando base de transações (payment_fraud.csv)...")
+def load_dataset() -> pd.DataFrame:
+    return pd.read_csv(find_or_download_dataset())
+
+
+def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, Any]:
+    tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
+    return {
+        "accuracy": float(accuracy_score(y_true, y_pred)),
+        "recall": float(recall_score(y_true, y_pred, zero_division=0)),
+        "precision": float(precision_score(y_true, y_pred, zero_division=0)),
+        "f1": float(f1_score(y_true, y_pred, zero_division=0)),
+        "tn": int(tn),
+        "fp": int(fp),
+        "fn": int(fn),
+        "tp": int(tp),
+        "total_frauds": int(tp + fn),
+        "total_normal": int(tn + fp),
+    }
+
+
+@st.cache_resource(max_entries=16, show_spinner="Treinando modelo antifraude...")
+def train_model_cached(
+    model_type: str,
+    include_account_age: bool,
+    include_pm_age: bool,
+    include_pm_type: bool,
+    balanced: bool,
+    stratify: bool,
+    test_size: float,
+    max_depth: int,
+    c_val: float,
+    seed: int,
+) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    df = load_dataset()
+
+    drop_cols = ["label"]
+    if not include_account_age:
+        drop_cols.append("accountAgeDays")
+    if not include_pm_age:
+        drop_cols.append("paymentMethodAgeDays")
+
+    work = df.copy()
+    if include_pm_type:
+        work = pd.get_dummies(work, columns=["paymentMethod"], dtype=float)
+    else:
+        drop_cols.append("paymentMethod")
+
+    X = work.drop(columns=drop_cols)
+    y = work["label"].to_numpy()
+    feature_cols = list(X.columns)
+
+    strat = y if stratify else None
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=test_size, random_state=seed, stratify=strat
+    )
+
+    cw = "balanced" if balanced else None
+    if model_type == "lr":
+        modelo = LogisticRegression(C=c_val, max_iter=1000, class_weight=cw, random_state=seed)
+    elif model_type == "dt":
+        modelo = DecisionTreeClassifier(max_depth=max_depth, class_weight=cw, random_state=seed)
+    else:
+        modelo = RandomForestClassifier(
+            n_estimators=100,
+            max_depth=max_depth,
+            class_weight=cw,
+            random_state=seed,
+            n_jobs=-1,
+        )
+
+    modelo.fit(X_train, y_train)
+    probs_test = modelo.predict_proba(X_test)[:, 1]
+    baseline = compute_metrics(y_test, np.zeros_like(y_test))
+
+    thresholds = [round(t, 2) for t in np.linspace(0.05, 0.95, 19)]
+    curve = []
+    for t in thresholds:
+        mt = compute_metrics(y_test, (probs_test >= t).astype(int))
+        curve.append({
+            "threshold": t,
+            "recall": mt["recall"],
+            "precision": mt["precision"],
+            "fn": mt["fn"],
+            "fp": mt["fp"],
+            "tp": mt["tp"],
+        })
+
+    # Importância das variáveis (coeficientes na LR ou feature_importances_ nas árvores)
+    if model_type == "lr":
+        imp_vals = np.abs(modelo.coef_[0])
+        signed = modelo.coef_[0]
+        imp_df = pd.DataFrame({
+            "Variável": feature_cols,
+            "Peso (sinal)": [round(float(v), 3) for v in signed],
+            "Força": [round(float(v), 3) for v in imp_vals],
+        }).sort_values("Força", ascending=False)
+    else:
+        imp_vals = modelo.feature_importances_
+        imp_df = pd.DataFrame({
+            "Variável": feature_cols,
+            "Importância": [round(float(v), 4) for v in imp_vals],
+        }).sort_values("Importância", ascending=False)
+
+    return {
+        "modelo": modelo,
+        "feature_cols": feature_cols,
+        "y_test": y_test,
+        "probs_test": probs_test,
+        "baseline": baseline,
+        "curve": pd.DataFrame(curve),
+        "importance": imp_df,
+        "elapsed_sec": round(time.perf_counter() - t0, 2),
+        "stats": {
+            "total_rows": len(df),
+            "total_frauds": int(df["label"].sum()),
+            "pct_frauds": float(df["label"].mean()),
+            "train_rows": len(X_train),
+            "test_rows": len(X_test),
+            "train_pct": float(y_train.mean()),
+            "test_pct": float(y_test.mean()),
+        },
+    }
+
+
+def predict_single_tx(
+    modelo: Any,
+    feature_cols: list[str],
+    tx: dict[str, Any],
+) -> float:
+    row = {col: 0.0 for col in feature_cols}
+    for k in ("accountAgeDays", "numItems", "localTime", "paymentMethodAgeDays"):
+        if k in row:
+            row[k] = float(tx[k])
+    pm_col = f"paymentMethod_{tx['paymentMethod']}"
+    if pm_col in row:
+        row[pm_col] = 1.0
+    X_new = pd.DataFrame([row], columns=feature_cols)
+    return float(modelo.predict_proba(X_new)[0, 1])
+
+
+def plot_confusion_matrix(m: dict[str, Any]):
+    mat = np.array([[m["tn"], m["fp"]], [m["fn"], m["tp"]]])
+    labels_txt = [
+        [f"{m['tn']:,}\n(Normal OK)", f"{m['fp']:,}\n(Alarme falso)"],
+        [f"{m['fn']:,}\n(Fraude passou!)", f"{m['tp']:,}\n(Fraude pega!)"],
+    ]
+    fig, ax = plt.subplots(figsize=(4.6, 3.5))
+    fig.patch.set_facecolor("#0e1117")
+    ax.set_facecolor("#0e1117")
+    ax.imshow(mat, cmap="Blues", aspect="auto")
+    ax.set_xticks([0, 1])
+    ax.set_xticklabels(["Prev: Normal", "Prev: Fraude"], color="#e6edf7", fontsize=9)
+    ax.set_yticks([0, 1])
+    ax.set_yticklabels(["Real: Normal", "Real: Fraude"], color="#e6edf7", fontsize=9)
+    for r in range(2):
+        for c in range(2):
+            bg_val = mat[r, c] / max(mat.max(), 1)
+            txt_color = "#f8fafc" if bg_val > 0.55 else "#0f172a"
+            if r == 1 and c == 0:
+                txt_color = "#ffe4e6" if bg_val > 0.55 else "#be123c"
+            ax.text(c, r, labels_txt[r][c], ha="center", va="center", color=txt_color, fontweight="bold", fontsize=9.5)
+    for spine in ax.spines.values():
+        spine.set_edgecolor("#334155")
+    fig.tight_layout()
+    return fig
+
+
+def plot_tradeoff_curve(curve: pd.DataFrame, current_threshold: float):
+    fig, ax = plt.subplots(figsize=(5.1, 3.5))
+    fig.patch.set_facecolor("#0e1117")
+    ax.set_facecolor("#111827")
+    ax.plot(curve["threshold"], curve["recall"] * 100, marker="o", markersize=4, color="#4ade80", linewidth=2.2, label="Recall (fraudes pegas)")
+    ax.plot(curve["threshold"], curve["precision"] * 100, marker="o", markersize=4, color="#38bdf8", linewidth=2.2, label="Precision (alertas reais)")
+    ax.axvline(current_threshold, color="#f59e0b", linestyle="--", linewidth=1.8, label=f"Limiar atual ({current_threshold:.2f})")
+    ax.set_xlim(0.03, 0.98)
+    ax.set_ylim(-2, 106)
+    ax.set_xlabel("Limiar de decisão (Threshold)", color="#cbd5e1", fontsize=9)
+    ax.set_ylabel("%", color="#cbd5e1", fontsize=9)
+    ax.tick_params(colors="#cbd5e1", labelsize=8)
+    ax.grid(True, linestyle=":", alpha=0.25, color="#94a3b8")
+    ax.legend(facecolor="#0f172a", edgecolor="#334155", labelcolor="#f1f5f9", fontsize=8)
+    for spine in ax.spines.values():
+        spine.set_edgecolor("#334155")
+    fig.tight_layout()
+    return fig
+
+
+def plot_cost_curve(curve: pd.DataFrame, cost_fn: float, cost_fp: float, current_threshold: float, best_t: float):
+    costs = curve["fn"] * cost_fn + curve["fp"] * cost_fp
+    fig, ax = plt.subplots(figsize=(5.4, 3.3))
+    fig.patch.set_facecolor("#0e1117")
+    ax.set_facecolor("#111827")
+    ax.plot(curve["threshold"], costs / 1000.0, marker="o", markersize=4, color="#fbbf24", linewidth=2.3, label="Prejuízo total (R$ mil)")
+    ax.axvline(current_threshold, color="#38bdf8", linestyle="--", linewidth=1.6, label=f"Limiar atual ({current_threshold:.2f})")
+    ax.axvline(best_t, color="#4ade80", linestyle=":", linewidth=2.0, label=f"Menor custo ({best_t:.2f})")
+    ax.set_xlabel("Limiar de decisão (Threshold)", color="#cbd5e1", fontsize=9)
+    ax.set_ylabel("Prejuízo no teste (R$ mil)", color="#cbd5e1", fontsize=9)
+    ax.tick_params(colors="#cbd5e1", labelsize=8)
+    ax.grid(True, linestyle=":", alpha=0.25, color="#94a3b8")
+    ax.legend(facecolor="#0f172a", edgecolor="#334155", labelcolor="#f1f5f9", fontsize=8)
+    for spine in ax.spines.values():
+        spine.set_edgecolor("#334155")
+    fig.tight_layout()
+    return fig
+
+
+def default_config() -> dict[str, Any]:
+    return {
+        "model_type": "lr",
+        "include_account_age": True,
+        "include_pm_age": True,
+        "include_pm_type": True,
+        "balanced": False,
+        "stratify": True,
+        "test_size": 0.20,
+        "max_depth": 5,
+        "c_val": 1.0,
+        "seed": 42,
+    }
+
+
+def sync_form_widgets(cfg: dict[str, Any]) -> None:
+    for k, v in cfg.items():
+        st.session_state[f"f_{k}"] = v
+
+
+def init_state() -> None:
+    if "applied" not in st.session_state:
+        st.session_state.applied = default_config()
+        sync_form_widgets(st.session_state.applied)
+    if "threshold" not in st.session_state:
+        st.session_state.threshold = 0.50
+    if "cost_fn" not in st.session_state:
+        st.session_state.cost_fn = 2000
+    if "cost_fp" not in st.session_state:
+        st.session_state.cost_fp = 100
+    if "history" not in st.session_state:
+        st.session_state.history = []
+    if "last_sig" not in st.session_state:
+        st.session_state.last_sig = None
+
+
+def apply_preset(n: int) -> None:
+    cfg = dict(st.session_state.applied)
+    cfg.update({
+        "include_pm_age": True,
+        "include_pm_type": True,
+        "stratify": True,
+        "test_size": 0.20,
+        "max_depth": 5,
+        "c_val": 1.0,
+        "seed": 42,
+    })
+    st.session_state.threshold = 0.50
+    if n == 1:
+        cfg.update({"model_type": "lr", "include_account_age": True, "balanced": False})
+    elif n == 2:
+        cfg.update({"model_type": "lr", "include_account_age": False, "balanced": False})
+    elif n == 3:
+        cfg.update({"model_type": "lr", "include_account_age": False, "balanced": True})
+    elif n == 4:
+        cfg.update({"model_type": "dt", "include_account_age": False, "balanced": True})
+    st.session_state.applied = cfg
+    sync_form_widgets(cfg)
+
+
+def apply_form() -> None:
+    st.session_state.applied = {
+        "model_type": str(st.session_state.f_model_type),
+        "include_account_age": bool(st.session_state.f_include_account_age),
+        "include_pm_age": bool(st.session_state.f_include_pm_age),
+        "include_pm_type": bool(st.session_state.f_include_pm_type),
+        "balanced": bool(st.session_state.f_balanced),
+        "stratify": bool(st.session_state.f_stratify),
+        "test_size": float(st.session_state.f_test_size),
+        "max_depth": int(st.session_state.f_max_depth),
+        "c_val": float(st.session_state.f_c_val),
+        "seed": int(st.session_state.f_seed),
+    }
+
+
+def set_optimal_threshold(best_t: float) -> None:
+    st.session_state.threshold = float(best_t)
+
+
+def render_app() -> None:
+    st.set_page_config(
+        page_title="Demo 3 — Fraude em Pagamentos e o Perigo dos 100%",
+        page_icon="💳",
+        layout="wide",
+    )
+    init_state()
+
+    st.markdown(
+        """
+        <style>
+        .block-container { padding-top: 1.8rem; padding-bottom: 2rem; }
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+            gap: 10px;
+            margin: 8px 0 14px;
+            width: 100%;
+        }
+        @media (max-width: 1024px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+        @media (max-width: 640px) {
+            .block-container { padding-top: 1.1rem; padding-left: 0.9rem; padding-right: 0.9rem; }
+            .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+        }
+        .kpi-card {
+            background: #161b26; border: 1px solid #2b354b; border-radius: 10px;
+            padding: 10px 12px; min-width: 0;
+        }
+        .kpi-lbl { font-size: 0.72rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.03em; font-weight: 600; }
+        .kpi-val { font-size: 1.5rem; font-weight: 700; line-height: 1.2; margin: 3px 0 2px; font-variant-numeric: tabular-nums; color: #f8fafc; }
+        .kpi-val.accent { color: #38bdf8; }
+        .kpi-val.good { color: #4ade80; }
+        .kpi-val.bad { color: #fb7185; }
+        .kpi-val.warn { color: #fbbf24; }
+        .kpi-sub { font-size: 0.72rem; color: #94a3b8; line-height: 1.25; }
+
+        .gloss-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 6px 0 12px; }
+        @media (max-width: 1024px) { .gloss-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+        .gloss-card {
+            background: #131b2e; border: 1px solid #263554; border-radius: 9px;
+            padding: 8px 10px; font-size: 0.78rem; line-height: 1.32; color: #cbd5e1;
+        }
+        .gloss-card strong { color: #38bdf8; display: block; margin-bottom: 2px; font-size: 0.8rem; }
+
+        .cost-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 8px 0 10px; }
+        @media (max-width: 640px) { .cost-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; } }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.title("💳 Lab Interativo — Demo 3: Fraude em Pagamentos (o que 100% esconde)")
+    st.caption(
+        "Material complementar de estudo baseado na **Aula 2 — AI & Robotics Trends** (MBA Cyber Security — FIAP), "
+        "do **Prof. Dr. Ahirton Lopes** "
+        "([repositório original](https://github.com/ahirtonlopes/AI-and-Robotics-Trends) · "
+        "[notebook Demo 3](https://github.com/ahirtonlopes/AI-and-Robotics-Trends/blob/main/Notebooks/Demo3_Fraud_Detection.ipynb)). "
+        "Siga os 3 Atos abaixo ou abra **⚙️ Personalizar Parâmetros**."
+    )
+
+    # Detecta qual preset está ativo
+    ap = st.session_state.applied
+    std_extra = ap["include_pm_age"] and ap["include_pm_type"]
+    active_preset = None
+    if std_extra and ap["model_type"] == "lr" and ap["include_account_age"] and not ap["balanced"]:
+        active_preset = 1
+    elif std_extra and ap["model_type"] == "lr" and not ap["include_account_age"] and not ap["balanced"]:
+        active_preset = 2
+    elif std_extra and ap["model_type"] == "lr" and not ap["include_account_age"] and ap["balanced"]:
+        active_preset = 3
+    elif std_extra and ap["model_type"] == "dt" and not ap["include_account_age"] and ap["balanced"]:
+        active_preset = 4
+
+    # 4 Presets + Glossário (on_click, zero st.rerun!)
+    b1, b2, b3, b4, b5 = st.columns([1.25, 1.3, 1.25, 1.2, 1.0])
+    with b1:
+        st.button(
+            "Ato 1: Vazamento (100%!)",
+            key="p_btn_1",
+            use_container_width=True,
+            type="primary" if active_preset == 1 else "secondary",
+            on_click=apply_preset,
+            args=(1,),
+            help="Inclui accountAgeDays: acerta 100%, mas só porque toda fraude na base sintética tem exatamente 1 dia!",
+        )
+    with b2:
+        st.button(
+            "Ato 2: Sem atalho (Burro)",
+            key="p_btn_2",
+            use_container_width=True,
+            type="primary" if active_preset == 2 else "secondary",
+            on_click=apply_preset,
+            args=(2,),
+            help="Remove accountAgeDays sem balancear: 98,5% de acurácia, mas Recall = 0% (nenhuma fraude pega!).",
+        )
+    with b3:
+        st.button(
+            "Ato 3: Balanceado (LR)",
+            key="p_btn_3",
+            use_container_width=True,
+            type="primary" if active_preset == 3 else "secondary",
+            on_click=apply_preset,
+            args=(3,),
+            help="Ativa class_weight='balanced': pega ~97% das fraudes, mas dispara milhares de alarmes falsos.",
+        )
+    with b4:
+        st.button(
+            "Extra: Árvore Balanceada",
+            key="p_btn_4",
+            use_container_width=True,
+            type="primary" if active_preset == 4 else "secondary",
+            on_click=apply_preset,
+            args=(4,),
+            help="Troca Regressão Logística por Árvore de Decisão balanceada (max_depth=5).",
+        )
+    with b5:
+        show_glossary = st.toggle("Glossário", key="toggle_glossary", value=False, help="Mostra os 8 conceitos-chave da Demo 3.")
+
+    glossary_slot = st.empty()
+    if show_glossary:
+        glossary_slot.markdown(
+            '<div class="gloss-grid">'
+            '<div class="gloss-card"><strong>Data Leakage (Vazamento)</strong>Quando uma coluna entrega a resposta por atalho artificial (ex.: toda fraude ter conta de 1 dia). 100% em segurança é sinal vermelho!</div>'
+            '<div class="gloss-card"><strong>Baseline Trivial</strong>"Modelo burro" que sempre responde a classe majoritária ("normal"). Aqui dá 98,5% de acurácia com 0% de recall.</div>'
+            '<div class="gloss-card"><strong>One-Hot Encoding</strong>Transforma texto categórico (paypal, creditcard, storecredit) em colunas numéricas de 0 e 1 (pd.get_dummies).</div>'
+            '<div class="gloss-card"><strong>Estratificação (stratify)</strong>Garante que a proporção minúscula de fraudes (1,43%) seja igual no treino e no teste.</div>'
+            '<div class="gloss-card"><strong>Árvore de Decisão</strong>Modelo que cria regras em cascata tipo fluxograma (se X &lt;= Y...). Mais flexível, mas pode decorar ruído se muito profunda.</div>'
+            '<div class="gloss-card"><strong>Random Forest</strong>Conjunto (ensemble) de muitas árvores votando juntas para reduzir erros isolados.</div>'
+            '<div class="gloss-card"><strong>Custo do Erro</strong>Em antifraude, FN (chargeback) e FP (cliente bloqueado) têm custos diferentes — o limiar ideal é financeiro!</div>'
+            '<div class="gloss-card"><strong>Engenharia de Features</strong>Sem boas variáveis (valor, IP, dispositivo, velocidade), nenhum algoritmo mágico salva o modelo.</div>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+
+    # Parâmetros em st.form (só treina ao clicar no botão!)
+    with st.expander("⚙️ Personalizar Parâmetros (Vazamento/Features, Algoritmo e Split)", expanded=False):
+        with st.form("params_form", border=False):
+            c1, c2, c3 = st.columns(3)
+
+            with c1:
+                st.markdown("**1. Variáveis (Features)**")
+                st.checkbox(
+                    "Incluir accountAgeDays (coluna que vaza!)",
+                    key="f_include_account_age",
+                    help="Na base sintética, toda fraude tem accountAgeDays=1 e toda normal >=2. Desmarque para enfrentar o problema real.",
+                )
+                st.checkbox(
+                    "Incluir paymentMethodAgeDays",
+                    key="f_include_pm_age",
+                    help="Idade em dias do meio de pagamento cadastrado.",
+                )
+                st.checkbox(
+                    "Incluir paymentMethod (One-Hot Encoding)",
+                    key="f_include_pm_type",
+                    help="Converte paypal/storecredit/creditcard em colunas 0/1 via pd.get_dummies.",
+                )
+
+            with c2:
+                st.markdown("**2. Algoritmo**")
+                st.selectbox(
+                    "Modelo supervisionado",
+                    options=["lr", "dt", "rf"],
+                    format_func=lambda x: {
+                        "lr": "Regressão Logística",
+                        "dt": "Árvore de Decisão",
+                        "rf": "Random Forest (100 árvores)",
+                    }[x],
+                    key="f_model_type",
+                    help="Compare modelos lineares vs árvores de decisão nos mesmos dados.",
+                )
+                st.checkbox(
+                    'class_weight="balanced"',
+                    key="f_balanced",
+                    help="Compensa o desbalanceamento extremo (1,43% fraudes) fazendo errar uma fraude pesar ~70x mais!",
+                )
+                st.slider(
+                    "Profundidade máx. (Árvore / RF)",
+                    2, 15, step=1, key="f_max_depth",
+                    help="Limita quantos níveis de perguntas a árvore pode fazer (evita decorar o treino).",
+                )
+                st.slider(
+                    "Regularização C (Regressão Logística)",
+                    0.1, 10.0, step=0.1, key="f_c_val",
+                )
+
+            with c3:
+                st.markdown("**3. Divisão Treino / Teste**")
+                st.checkbox(
+                    "Divisão estratificada (stratify=y)",
+                    key="f_stratify",
+                    help="Mantém exatamente 1,43% de fraudes tanto no treino quanto no teste.",
+                )
+                st.slider("Proporção de teste", 0.10, 0.40, step=0.05, key="f_test_size")
+                st.number_input("Seed", min_value=0, max_value=9999, step=1, key="f_seed")
+
+            st.form_submit_button(
+                "🚀 Treinar & Avaliar Modelo",
+                type="primary",
+                use_container_width=True,
+                on_click=apply_form,
+            )
+
+    cfg = st.session_state.applied
+    res = train_model_cached(
+        model_type=cfg["model_type"],
+        include_account_age=cfg["include_account_age"],
+        include_pm_age=cfg["include_pm_age"],
+        include_pm_type=cfg["include_pm_type"],
+        balanced=cfg["balanced"],
+        stratify=cfg["stratify"],
+        test_size=cfg["test_size"],
+        max_depth=cfg["max_depth"],
+        c_val=cfg["c_val"],
+        seed=cfg["seed"],
+    )
+
+    model_names = {"lr": "Regressão Logística", "dt": "Árvore de Decisão", "rf": "Random Forest"}
+    ds = res["stats"]
+    st.info(
+        f"**Base:** {ds['total_rows']:,} transações (**{ds['total_frauds']}** fraudes = **{ds['pct_frauds']:.2%}**) · "
+        f"Treino **{ds['train_rows']:,}** ({ds['train_pct']:.2%} fraude) / Teste **{ds['test_rows']:,}** ({ds['test_pct']:.2%} fraude) · "
+        f"Modelo: **{model_names[cfg['model_type']]}** · Tempo: **{res['elapsed_sec']}s**"
+    )
+
+    # Limiar de decisão em tempo real
+    threshold = st.slider(
+        "Limiar de Decisão (Threshold) em Tempo Real — arraste sem retreinar!",
+        min_value=0.05, max_value=0.95, step=0.05, key="threshold",
+        help="Nota de corte sobre a probabilidade de fraude devolvida pelo modelo. Subir o limiar derruba os alarmes falsos, mas deixa passar mais fraudes.",
+    )
+
+    m = compute_metrics(res["y_test"], (res["probs_test"] >= threshold).astype(int))
+    base = res["baseline"]
+
+    # Histórico da sessão
+    sig = tuple(sorted(cfg.items()))
+    if st.session_state.last_sig != sig:
+        st.session_state.last_sig = sig
+        tag_age = "COM vazamento" if cfg["include_account_age"] else "sem accountAge"
+        st.session_state.history.insert(0, {
+            "Config": f"{model_names[cfg['model_type']]} · {tag_age} · {'bal' if cfg['balanced'] else 'padrão'}",
+            "Acur.": f"{m['accuracy']:.1%}",
+            "Recall": f"{m['recall']:.1%}",
+            "Prec.": f"{m['precision']:.1%}",
+            "Pegas": f"{m['tp']}/{m['total_frauds']}",
+            "FP": m["fp"],
+        })
+        st.session_state.history = st.session_state.history[:12]
+
+    # Grade responsiva de 6 KPIs (zero indentação para evitar <pre>!)
+    st.markdown(
+        '<div class="kpi-grid">'
+        f'<div class="kpi-card"><div class="kpi-lbl">Acurácia</div><div class="kpi-val accent">{m["accuracy"]:.1%}</div><div class="kpi-sub">Baseline burro: {base["accuracy"]:.1%}</div></div>'
+        f'<div class="kpi-card"><div class="kpi-lbl">Recall</div><div class="kpi-val good">{m["recall"]:.1%}</div><div class="kpi-sub">{m["tp"]} de {m["total_frauds"]} fraudes</div></div>'
+        f'<div class="kpi-card"><div class="kpi-lbl">Precision</div><div class="kpi-val">{m["precision"]:.1%}</div><div class="kpi-sub">Alertas que eram fraude</div></div>'
+        f'<div class="kpi-card"><div class="kpi-lbl">F1-Score</div><div class="kpi-val">{m["f1"]:.1%}</div><div class="kpi-sub">Equilíbrio Prec × Rec</div></div>'
+        f'<div class="kpi-card"><div class="kpi-lbl">Perdidas (FN)</div><div class="kpi-val bad">{m["fn"]:,}</div><div class="kpi-sub">Fraudes que passaram</div></div>'
+        f'<div class="kpi-card"><div class="kpi-lbl">Falsos (FP)</div><div class="kpi-val warn">{m["fp"]:,}</div><div class="kpi-sub">Clientes bons bloqueados</div></div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    # Leitura rápida contextual
+    if cfg["include_account_age"] and m["recall"] >= 0.99 and m["precision"] >= 0.99:
+        st.error(
+            "**SINAL VERMELHO — 100% DE ACERTO SUSPEITO!** O modelo não "
+            "ficou genial: ele descobriu que na base sintética **toda fraude tem `accountAgeDays == 1`** "
+            "(e nenhuma compra normal tem 1 dia). Um fraudador real só esperaria 2 dias! Clique no **Ato 2** para remover esse vazamento."
+        )
+    elif m["recall"] < 0.05:
+        st.warning(
+            f"**A armadilha do Modelo Burro!** A acurácia parece linda (**{m['accuracy']:.1%}**), mas o **Recall é {m['recall']:.1%}** "
+            f"(pegou apenas **{m['tp']} de {m['total_frauds']}** fraudes). Como 98,6% das transações são normais, chutar 'normal' para tudo minimiza o erro total. "
+            "Clique no **Ato 3** para ativar `class_weight=\"balanced\"`!"
+        )
+    elif m["precision"] < 0.10:
+        st.warning(
+            f"**Trade-off extremo de base desbalanceada:** o modelo agora pega **{m['recall']:.1%}** das fraudes (**{m['tp']}/{m['total_frauds']}**), "
+            f"mas com **Precision de apenas {m['precision']:.1%}** (**{m['fp']:,}** clientes inocentes bloqueados!). "
+            "Use a **Calculadora de Custo Financeiro** abaixo ou suba o limiar para encontrar o ponto de menor prejuízo."
+        )
+    else:
+        st.success(
+            f"**Resumo:** Recall em **{m['recall']:.1%}** ({m['tp']}/{m['total_frauds']} fraudes pegas) com Precision de **{m['precision']:.1%}** "
+            f"({m['fp']:,} alarmes falsos). Teste alterar o limiar ou os custos financeiros abaixo!"
+        )
+
+    # Matriz de Confusão + Curva de Trade-off
+    col_cm, col_cv = st.columns(2)
+    with col_cm:
+        st.subheader("Matriz de Confusão (Teste)")
+        st.pyplot(plot_confusion_matrix(m), use_container_width=True)
+    with col_cv:
+        st.subheader("Trade-off por Limiar (Recall × Precision)")
+        st.pyplot(plot_tradeoff_curve(res["curve"], threshold), use_container_width=True)
+
+    # Calculadora Interativa de Custo Financeiro (Exercício 1 da Aula!)
+    st.subheader("💰 Calculadora de Custo Financeiro (Exercício 1 da Aula)")
+    st.caption(
+        "Em antifraude, não existe limiar 'certo' tecnicamente — quem decide é o **custo financeiro de cada erro**."
+    )
+    cc1, cc2 = st.columns(2)
+    cost_fn = cc1.slider(
+        "Custo de 1 fraude perdida — FN (R$)",
+        min_value=100, max_value=10000, step=100, key="cost_fn",
+        help="Ex.: valor médio de um chargeback/estorno quando a fraude passa direto.",
+    )
+    cost_fp = cc2.slider(
+        "Custo de 1 alarme falso — FP (R$)",
+        min_value=5, max_value=500, step=5, key="cost_fp",
+        help="Ex.: custo de verificação manual ou atrito/perda de venda ao bloquear um cliente legítimo.",
+    )
+
+    cur_cost = m["fn"] * cost_fn + m["fp"] * cost_fp
+    no_model_cost = m["total_frauds"] * cost_fn
+    curve_df = res["curve"].copy()
+    curve_df["custo"] = curve_df["fn"] * cost_fn + curve_df["fp"] * cost_fp
+    best_idx = int(curve_df["custo"].idxmin())
+    best_row = curve_df.loc[best_idx]
+    best_t = float(best_row["threshold"])
+    best_cost = float(best_row["custo"])
+    ratio = cost_fn / max(cost_fp, 1)
+
+    st.markdown(
+        '<div class="cost-grid">'
+        f'<div class="kpi-card"><div class="kpi-lbl">Prejuízo no limiar atual ({threshold:.2f})</div><div class="kpi-val warn">R$ {cur_cost:,.0f}</div><div class="kpi-sub">{m["fn"]} FN × R$ {cost_fn:,} + {m["fp"]:,} FP × R$ {cost_fp:,}</div></div>'
+        f'<div class="kpi-card"><div class="kpi-lbl">Melhor limiar financeiro ({best_t:.2f})</div><div class="kpi-val good">R$ {best_cost:,.0f}</div><div class="kpi-sub">{int(best_row["fn"])} FN + {int(best_row["fp"]):,} FP (razão {ratio:.1f}×)</div></div>'
+        f'<div class="kpi-card"><div class="kpi-lbl">Sem nenhum modelo (deixar tudo passar)</div><div class="kpi-val bad">R$ {no_model_cost:,.0f}</div><div class="kpi-sub">{m["total_frauds"]} fraudes perdidas × R$ {cost_fn:,}</div></div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    cg1, cg2 = st.columns([1.25, 1.0])
+    with cg1:
+        st.pyplot(plot_cost_curve(res["curve"], cost_fn, cost_fp, threshold, best_t), use_container_width=True)
+    with cg2:
+        st.markdown("**Leitura de negócio**")
+        if cur_cost > no_model_cost:
+            st.error(
+                f"No limiar `{threshold:.2f}`, o excesso de alarmes falsos faz o modelo **dar mais prejuízo** "
+                f"(R\\$ {cur_cost:,.0f}) do que nem usar modelo (R\\$ {no_model_cost:,.0f})!"
+            )
+        else:
+            economia = no_model_cost - cur_cost
+            st.success(
+                f"No limiar `{threshold:.2f}`, o modelo economiza **R\\$ {economia:,.0f}** no conjunto de teste "
+                f"em relação a não ter detector."
+            )
+        st.button(
+            f"Aplicar melhor limiar financeiro ({best_t:.2f})",
+            key="btn_best_t",
+            use_container_width=True,
+            on_click=set_optimal_threshold,
+            args=(best_t,),
+        )
+        st.caption(
+            "Experimente testar a pergunta do notebook: **fraude 20× mais cara** (ex.: R\\$ 2.000 vs R\\$ 100) "
+            "contra **2× mais cara** (ex.: R\\$ 200 vs R\\$ 100)!"
+        )
+
+    # Raio-X do vazamento + Importância das variáveis
+    col_leak, col_imp = st.columns(2)
+    with col_leak:
+        st.subheader("🔍 Raio-X do Vazamento (Min/Max por Classe)")
+        df_raw = load_dataset()
+        agg = df_raw.groupby("label")[["accountAgeDays", "numItems", "localTime", "paymentMethodAgeDays"]].agg(["min", "max"])
+        leak_rows = []
+        for col in ["accountAgeDays", "paymentMethodAgeDays", "numItems", "localTime"]:
+            leak_rows.append({
+                "Variável": col,
+                "Normal (mín–máx)": f"{agg[(col, 'min')][0]:.2f} – {agg[(col, 'max')][0]:.2f}",
+                "Fraude (mín–máx)": f"{agg[(col, 'min')][1]:.2f} – {agg[(col, 'max')][1]:.2f}",
+            })
+        st.dataframe(pd.DataFrame(leak_rows), hide_index=True, use_container_width=True)
+        st.caption(
+            "Repare em `accountAgeDays`: **100%** das fraudes têm exatamente `1.00`, e todas as normais começam em `2.00`. "
+            "Uma única regra (`accountAgeDays <= 1.5`) acerta **100,0%** da base inteira!"
+        )
+    with col_imp:
+        st.subheader("Pesos / Importância no Modelo Atual")
+        st.dataframe(res["importance"], hide_index=True, use_container_width=True)
+        st.caption(
+            "Veja como no Ato 1 `accountAgeDays` domina tudo — e nos Atos 2 e 3 o modelo tenta se virar com `paymentMethodAgeDays`, `numItems` e `localTime`."
+        )
+
+    # Simulador de Nova Transação (Exercício 4 da Aula!)
+    with st.expander("🧪 Simulador de Nova Transação (Exercício 4 — Teste ao Vivo)", expanded=True):
+        st.caption(
+            "Monte uma transação abaixo. Dica: no **Ato 1**, troque *Idade da conta* de `1` para `2` dias e veja o risco despencar de ~100% para ~0%!"
+        )
+        t1, t2, t3, t4, t5 = st.columns(5)
+        tx_age = t1.number_input("Idade da conta (dias)", min_value=1, max_value=2000, value=1, step=1)
+        tx_pm_age = t2.number_input("Idade do pagamento (dias)", min_value=0.0, max_value=2000.0, value=0.2, step=0.5)
+        tx_items = t3.number_input("Nº de itens", min_value=1, max_value=30, value=1, step=1)
+        tx_time = t4.slider("Horário local (localTime)", 0.4, 5.05, 4.5, step=0.05)
+        tx_pm = t5.selectbox("Meio de pagamento", options=["creditcard", "paypal", "storecredit"])
+
+        prob_tx = predict_single_tx(
+            res["modelo"],
+            res["feature_cols"],
+            {
+                "accountAgeDays": tx_age,
+                "paymentMethodAgeDays": tx_pm_age,
+                "numItems": tx_items,
+                "localTime": tx_time,
+                "paymentMethod": tx_pm,
+            },
+        )
+        if prob_tx >= threshold:
+            st.error(f"**Probabilidade de fraude: {prob_tx:.1%} — 🚫 BLOQUEAR / REVISAR** (limiar `{threshold:.2f}`)")
+        else:
+            st.success(f"**Probabilidade de fraude: {prob_tx:.1%} — ✅ APROVAR** (limiar `{threshold:.2f}`)")
+        if not cfg["include_account_age"]:
+            st.caption("*(Nota: neste cenário `accountAgeDays` foi removida do treino, então mudar a idade da conta não altera o resultado.)*")
+
+    # Histórico
+    st.subheader("Histórico de Experimentos (sua sessão)")
+    st.dataframe(pd.DataFrame(st.session_state.history), hide_index=True, use_container_width=True)
+
+    st.divider()
+    st.caption(
+        "**Créditos:** adaptado do material aberto do **Prof. Dr. Ahirton Lopes** — "
+        "[ahirtonlopes/AI-and-Robotics-Trends](https://github.com/ahirtonlopes/AI-and-Robotics-Trends) "
+        "(MBA em Cyber Security — FIAP, turma 11SEGR). "
+        "Base de dados: `payment_fraud.csv` (Kaggle `pwnpen/payment`). "
+        "Código desta adaptação interativa em [ztgustavo/demo3-fraud-lab](https://github.com/ztgustavo/demo3-fraud-lab) sob licença MIT."
+    )
+
+
+if __name__ == "__main__":
+    render_app()
