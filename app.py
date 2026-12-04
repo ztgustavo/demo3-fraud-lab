@@ -338,6 +338,51 @@ def set_optimal_threshold(best_t: float) -> None:
     st.session_state.threshold = float(best_t)
 
 
+@st.dialog("📘 Guia de Estudo — Demo 3: Fraude & o Perigo dos 100%", width="large")
+def show_study_guide() -> None:
+    st.markdown(
+        """
+        ### O que esta Demo ensina na prática
+
+        Temos **39.221 transações**, sendo apenas **1,43% fraudes** (560 casos — desbalanceamento 10× mais extremo que na Demo 1). A história acontece em **3 Atos**:
+
+        - **Ato 1 — 100% de acerto (sinal vermelho!):** Regressão Logística e Árvore de Decisão acertam **100%** em tudo. Mas ao checar o mínimo e máximo das colunas por classe, descobrimos o **vazamento (*data leakage*)**: na base sintética, **toda fraude tem `accountAgeDays == 1`** e toda compra normal tem `>= 2`. Um fraudador real só esperaria 2 dias!
+        - **Ato 2 — O "Modelo Burro":** removendo `accountAgeDays` e usando **`stratify=y`** (para manter 1,43% de fraudes no treino e no teste), os dois modelos passam a chutar *"normal"* para quase tudo: **98,5% de acurácia**, mas **0% de recall** (nenhuma das 112 fraudes foi pega!).
+        - **Ato 3 — `class_weight="balanced"` e Custo do Erro:** avisando ao modelo que errar uma fraude dói ~70× mais, o recall salta para **97,3%** — mas com **4.003 clientes legítimos bloqueados** (Precision de apenas 2,7%).
+        - **One-Hot Encoding (`pd.get_dummies`):** como modelos matemáticos não leem texto (`paypal`, `creditcard`, `storecredit`), cada categoria vira uma coluna numérica de `0` ou `1`.
+        - **Nenhum algoritmo salva dado pobre:** sem `accountAgeDays`, mesmo trocando para Árvore de Decisão ou Random Forest, a precisão continua baixa (~3%). Na vida real, o salto vem de **engenharia de features** (valor, IP/geo, dispositivo, velocidade).
+
+        ---
+        ### 🧠 Teste seu entendimento *(clique para revelar a resposta)*
+        """
+    )
+
+    with st.expander("1. Você recebeu um modelo antifraude com 100% de acurácia, precisão e recall na prova de teste. Comemora ou desconfia?"):
+        st.markdown(
+            "**Desconfia imediatamente!** Em cibersegurança e fraude, resultado perfeito quase sempre indica **vazamento de dados (*data leakage*)** ou um atalho artificial da base. "
+            "O primeiro passo é comparar com um **baseline trivial**, abrir a **matriz de confusão** e inspecionar se alguma coluna entrega o gabarito sozinha."
+        )
+
+    with st.expander("2. Se 1 fraude perdida custa R$ 2.000 (20× mais que 1 alarme falso de R$ 100), por que o limiar 0,80 dá MENOR prejuízo que o 0,50 no Ato 3?"):
+        st.markdown(
+            "Vamos à conta real no conjunto de teste:\n"
+            "- **Limiar 0,50:** `3` fraudes perdidas × R\\$ 2.000 + `4.003` alarmes falsos × R\\$ 100 = **R\\$ 406.300** de prejuízo!\n"
+            "- **Limiar 0,80:** `78` fraudes perdidas × R\\$ 2.000 + `257` alarmes falsos × R\\$ 100 = **R\\$ 181.700**!\n\n"
+            "Mesmo perdendo mais fraudes, `0,80` economiza mais de **R\\$ 220 mil** porque o volume gigante de transações normais faz um pequeno erro em FP explodir a conta. **O melhor limiar é uma decisão financeira, não só técnica.**"
+        )
+
+    with st.expander("3. Sem a coluna 'accountAgeDays', nem Árvore nem Random Forest resolveram o problema. O que um time antifraude faz na prática?"):
+        st.markdown(
+            "Em vez de ficar trocando de algoritmo sobre as mesmas 4 colunas fracas, o time investe em **engenharia de features** — trazendo variáveis com poder preditivo real: "
+            "**valor da transação**, distância entre **IP e endereço**, *fingerprint* do **dispositivo**, **velocidade** (quantas compras na última hora) e histórico do cartão/conta."
+        )
+
+    st.info(
+        "**Resumo para levar:** 100% em segurança é alerta vermelho · estratifique bases raras (`stratify=y`) · "
+        "cuidado com a ordem `(y_real, y_previsto)` nas métricas · escolha o limiar pelo **custo real de cada erro**."
+    )
+
+
 def render_app() -> None:
     st.set_page_config(
         page_title="Demo 3 — Fraude em Pagamentos e o Perigo dos 100%",
@@ -411,8 +456,8 @@ def render_app() -> None:
     elif std_extra and ap["model_type"] == "dt" and not ap["include_account_age"] and ap["balanced"]:
         active_preset = 4
 
-    # 4 Presets + Glossário (on_click, zero st.rerun!)
-    b1, b2, b3, b4, b5 = st.columns([1.25, 1.3, 1.25, 1.2, 1.0])
+    # 4 Presets + Guia de Estudo + Glossário (on_click, zero st.rerun!)
+    b1, b2, b3, b4, b5, b6 = st.columns([1.2, 1.2, 1.15, 1.15, 1.1, 0.85])
     with b1:
         st.button(
             "Ato 1: Vazamento (100%!)",
@@ -454,6 +499,9 @@ def render_app() -> None:
             help="Troca Regressão Logística por Árvore de Decisão balanceada (max_depth=5).",
         )
     with b5:
+        if st.button("📘 Guia de Estudo", key="btn_guide_d3", use_container_width=True, help="Abre resumo dos conceitos + perguntas com respostas ocultas."):
+            show_study_guide()
+    with b6:
         show_glossary = st.toggle("Glossário", key="toggle_glossary", value=False, help="Mostra os 8 conceitos-chave da Demo 3.")
 
     glossary_slot = st.empty()
