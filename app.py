@@ -16,6 +16,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -342,6 +343,129 @@ def init_state() -> None:
         st.session_state.history = []
     if "last_sig" not in st.session_state:
         st.session_state.last_sig = None
+    if "tour_step" not in st.session_state:
+        st.session_state.tour_step = 0
+    if "tour_q3" not in st.session_state:
+        st.session_state.tour_q3 = None
+    if "tour_scroll_nonce" not in st.session_state:
+        st.session_state.tour_scroll_nonce = 0
+    if "tour_last_scrolled" not in st.session_state:
+        st.session_state.tour_last_scrolled = 0
+
+
+TOUR_TOTAL_STEPS = 8
+
+TOUR_META = {
+    1: "Ato 1 — A ilusão dos 100% (sinal vermelho em segurança)",
+    2: "Raio-X do Vazamento — encontrando o atalho em accountAgeDays",
+    3: "Ato 2 — O choque do Modelo Burro (98,5% acurácia e 0% recall)",
+    4: "Ato 3 — Balanceamento (~70×) e trade-off extremo",
+    5: "Calculadora de Custo Financeiro — razão 20× vs 2× (Exercício 1)",
+    6: "Comparando algoritmos — Árvore de Decisão e Random Forest (Exercício 3)",
+    7: "Validação Cruzada (cv=5) e Simulador de Nova Transação (Exercícios 2 e 4)",
+    8: "Parâmetros Avançados, Histórico e reflexão do Trabalho Final (Exercício 5)",
+}
+
+
+def render_kpi_grid(m: dict[str, Any], base: dict[str, Any], focus_keys: set[str] | None = None) -> None:
+    cards = [
+        ("acc", "Acurácia", f"{m['accuracy']:.1%}", "accent", f"Baseline burro: {base['accuracy']:.1%}"),
+        ("rec", "Recall", f"{m['recall']:.1%}", "good", f"{m['tp']} de {m['total_frauds']} fraudes"),
+        ("prec", "Precision", f"{m['precision']:.1%}", "", "Alertas que eram fraude"),
+        ("f1", "F1-Score", f"{m['f1']:.1%}", "", "Equilíbrio Prec × Rec"),
+        ("fn", "Perdidas (FN)", f"{m['fn']:,}", "bad", "Fraudes que passaram"),
+        ("fp", "Falsos (FP)", f"{m['fp']:,}", "warn", "Clientes bons bloqueados"),
+    ]
+    parts = ['<div class="kpi-grid">']
+    for k, lbl, val, vcls, sub in cards:
+        if focus_keys is None:
+            cls, tag = "kpi-card", ""
+        elif k in focus_keys:
+            cls, tag = "kpi-card kpi-focus", '<span class="kpi-tag">FOCO DO TOUR</span>'
+        else:
+            cls, tag = "kpi-card kpi-dim", ""
+        val_cls = f"kpi-val {vcls}".strip()
+        parts.append(
+            f'<div class="{cls}">'
+            f'<div class="kpi-top"><span class="kpi-lbl">{lbl}</span>{tag}</div>'
+            f'<div class="{val_cls}">{val}</div>'
+            f'<div class="kpi-sub">{sub}</div></div>'
+        )
+    parts.append("</div>")
+    st.markdown("".join(parts), unsafe_allow_html=True)
+
+
+def tour_go(step: int) -> None:
+    step = max(0, min(TOUR_TOTAL_STEPS, int(step)))
+    st.session_state.tour_step = step
+    st.session_state.tour_scroll_nonce = int(st.session_state.tour_scroll_nonce) + 1
+    if step in (1, 2):
+        apply_preset(1)
+    elif step == 3:
+        apply_preset(2)
+    elif step in (4, 5):
+        apply_preset(3)
+        st.session_state.cost_fn = 2000
+        st.session_state.cost_fp = 100
+    elif step in (6, 7, 8):
+        apply_preset(4)
+
+
+def start_tour() -> None:
+    st.session_state.tour_q3 = None
+    tour_go(1)
+
+
+def end_tour() -> None:
+    st.session_state.tour_step = 0
+
+
+def render_tour_card(
+    step: int,
+    badge: str,
+    title: str,
+    body_html: str,
+    concept_html: str,
+    mission_html: str = "",
+) -> None:
+    mission_block = f'<div class="tour-mission">{mission_html}</div>' if mission_html else ""
+    st.markdown(
+        '<div id="tour-active-step"></div>'
+        '<div class="tour-spot">'
+        f'<div class="tour-head"><span class="tour-badge">🧭 TOUR GUIADO · {badge}</span>'
+        f'<span class="tour-step-pill">Passo {step} de {TOUR_TOTAL_STEPS}</span></div>'
+        f'<div class="tour-title">{title}</div>'
+        f'<div class="tour-body">{body_html}</div>'
+        f'<div class="tour-concept">{concept_html}</div>'
+        + mission_block
+        + '</div>',
+        unsafe_allow_html=True,
+    )
+    n1, n2, n3 = st.columns([1.0, 1.4, 0.9])
+    with n1:
+        st.button(
+            "⬅️ Passo anterior",
+            key=f"d3_step_{step}_prev",
+            use_container_width=True,
+            disabled=(step <= 1),
+            on_click=tour_go,
+            args=(step - 1,),
+        )
+    with n2:
+        if step < TOUR_TOTAL_STEPS:
+            st.button(
+                f"Próximo passo ({step + 1}/{TOUR_TOTAL_STEPS}) ➡️",
+                key=f"d3_step_{step}_next",
+                type="primary",
+                use_container_width=True,
+                on_click=tour_go,
+                args=(step + 1,),
+            )
+        else:
+            if st.button("🧠 Abrir Quiz no Guia de Estudo", key="d3_step_final_quiz", type="primary", use_container_width=True):
+                show_study_guide()
+    with n3:
+        st.button("✖️ Sair do tour", key=f"d3_step_{step}_exit", use_container_width=True, on_click=end_tour)
 
 
 def apply_preset(n: int) -> None:
@@ -389,44 +513,61 @@ def set_optimal_threshold(best_t: float) -> None:
 
 @st.dialog("📘 Guia de Estudo — Demo 3: Fraude & o Perigo dos 100%", width="large")
 def show_study_guide() -> None:
-    tab_flow, tab_concepts, tab_quiz = st.tabs([
-        "📖 Como funciona",
-        "🔑 Conceitos-chave",
+    tab_flow, tab_sim, tab_quiz = st.tabs([
+        "📖 Conceitos e Fundamentos",
+        "🎛️ Como usar o Simulador",
         "🧠 Teste seu entendimento",
     ])
 
     with tab_flow:
         st.markdown(
             """
-            ### O problema real que estamos resolvendo
-            Analisamos **39.221 transações de pagamento**, onde apenas **560 são fraudes (1,43%)** — um desbalanceamento **10× mais extremo** que na Demo 1 (quase 99% das compras são legítimas!).
-            A Demo 3 conta uma história de detetive em **3 Atos**:
+            ### 1. O problema que estamos resolvendo
+            Analisamos **39.221 transações de pagamento**, das quais apenas **560 são fraudes (1,43%)** — um desbalanceamento cerca de **10× mais extremo** que na Demo 1 (98,57% das transações são legítimas).
 
-            1. **Ato 1 — A ilusão dos 100%:** treinamos Regressão Logística e Árvore de Decisão com todas as colunas e ambos acertam **100%** (zero erros!). Mas olhando o **Raio-X do Vazamento**, descobrimos que na base sintética **toda fraude tem `accountAgeDays == 1`** e toda compra normal tem `>= 2`. Uma única regra boba (`<= 1,5`) já acerta 100% — um fraudador real só esperaria 2 dias!
-            2. **Ato 2 — O choque do "Modelo Burro":** ao remover a coluna que vaza (`accountAgeDays`), a acurácia continua linda (**98,5%**), mas o **Recall cai para 0,0%** (nenhuma das 112 fraudes foi pega!). Os modelos simplesmente passaram a responder "normal" para quase tudo.
-            3. **Ato 3 — Balanceamento & Custo Financeiro:** ligando `class_weight="balanced"`, o Recall salta para **97,3%**, mas bloqueando **4.003 clientes inocentes** (Precision de 2,7%). Aí entra a **Calculadora de Custo Financeiro**: quem define o melhor limiar é o prejuízo real de cada tipo de erro!
+            A demonstração se divide em **3 Atos**:
+            1. **Ato 1 — A ilusão dos 100%:** com todas as colunas da tabela, Regressão Logística e Árvore de Decisão acertam **100%**. O **Raio-X do Vazamento** revela que, na base sintética, **100% das fraudes têm `accountAgeDays == 1`** e todas as compras normais têm `>= 2`.
+            2. **Ato 2 — O choque do Baseline Trivial ("Modelo Burro"):** removendo `accountAgeDays`, a acurácia permanece em **98,5%**, mas o **Recall cai para 0,0%** (nenhuma das 112 fraudes no teste é detectada).
+            3. **Ato 3 — Balanceamento & Custo Financeiro:** ativando `class_weight="balanced"`, o Recall sobe para **97,3%**, mas gera **4.003 bloqueios indevidos** (Precision de **2,7%**). A **Calculadora de Custo Financeiro** traduz esse dilema em reais (R\\$).
 
-            ### Roteiro sugerido para testar na página (inclui os 5 exercícios do notebook!)
-            - Passe pelos **Atos 1 → 2 → 3** no topo e observe os números, o **Raio-X do Vazamento** e a Matriz de Confusão.
-            - **Exercício 1 (Custo):** no **Ato 3**, teste na Calculadora de Custo a razão **20×** (R\\$ 2.000 vs R\\$ 100) e depois a razão **2×** (R\\$ 200 vs R\\$ 100) — repare que em 2× nenhum limiar vence "não usar modelo"!
-            - **Exercício 2 (Separação & CV5):** desmarque/marque `stratify=y` e rode o botão de **Validação Cruzada (`cv=5`)** para checar se o Recall se sustenta em 5 partições diferentes.
-            - **Exercício 3 (Outro modelo):** em *Personalizar Parâmetros*, troque para **Random Forest** com profundidade `0` (sem limite, igual ao notebook) e compare Precision × Recall.
-            - **Exercício 4 (Novas transações):** teste o **Simulador de Nova Transação** no Ato 1 (troque *Idade da conta* de `1` para `2`) e no Ato 3.
-            - **Exercício 5 (Trabalho final do MBA):** anote em 1 frase qual erro custa mais caro no sistema de IA que você vai propor (FN ou FP) e por quê!
+            ---
+
+            ### 2. Glossário de conceitos
+            - **Data Leakage (vazamento primário e secundário):** quando uma variável entrega a resposta por atalho artificial (`accountAgeDays == 1` em 100% das fraudes). Há também um **vazamento secundário** em `paymentMethodAgeDays < 1,0` (uma conta de 1 dia não pode ter cartão cadastrado há mais tempo), que explica o Recall de 97% no Ato 3 — mas como ~56% das normais também têm `<= 1` dia, surgem ~4.000 FP. **Regra prática:** 100% em segurança exige auditoria dos dados antes de comemorar.
+            - **Baseline Trivial:** modelo sem inteligência que responde sempre a classe majoritária ("normal"). Com 1,43% de fraudes, atinge **98,6% de acurácia** com **0% de recall**.
+            - **Ordem dos argumentos (`y_true, y_pred`):** no `scikit-learn`, `precision_score` e `recall_score` esperam `(y_verdadeiro, y_previsto)`. Inverter para `(y_previsto, y_verdadeiro)` não gera erro de código, mas **troca silenciosamente Precision por Recall**.
+            - **One-Hot Encoding (`pd.get_dummies`):** transforma categorias de texto (`paypal`, `creditcard`, `storecredit`) em colunas numéricas de `0` e `1`. *(Em produção, recomenda-se `OneHotEncoder(handle_unknown="ignore")` ajustado apenas no treino.)*
+            - **Estratificação (`stratify=y`) e Validação Cruzada (`cv=5`):** `stratify=y` garante a mesma proporção de 1,43% de fraudes no treino e no teste; `cross_val_score(..., scoring='recall', cv=5)` avalia 5 partições diferentes para confirmar estabilidade.
+            - **Regressão Logística vs Árvore de Decisão vs Random Forest:** a Regressão Logística soma pesos lineares; a **Árvore de Decisão** cria regras sequenciais de corte (`se X <= Y`); o **Random Forest** combina 100 árvores independentes votando juntas.
+            - **F1-Score:** média harmônica entre Precision e Recall — despenca para perto de zero se qualquer uma das duas métricas for baixa.
+            - **Custo do Erro (FN × FP):** o limiar financeiramente ótimo minimiza `FN × custo_FN + FP × custo_FP`. Se a razão de custo for pequena (ex.: 2×) e o modelo tiver sinal fraco, **nenhum limiar compensa em relação a não bloquear automaticamente**.
+            - **Engenharia de Features:** sem `accountAgeDays`, no limiar 0,50 nenhum algoritmo passa de ~3,5% de precisão porque as 4 colunas restantes têm pouco poder discriminativo.
             """
         )
 
-    with tab_concepts:
+    with tab_sim:
         st.markdown(
             """
-            - **Data Leakage (vazamento primário e secundário):** quando uma coluna entrega a resposta por atalho artificial (`accountAgeDays == 1` em 100% das fraudes). Note também um **vazamento secundário** no Raio-X: 100% das fraudes têm `paymentMethodAgeDays < 1,0` (uma conta de 1 dia não pode ter cartão cadastrado há mais de 1 dia!), explicando por que o Ato 3 ainda alcança 97% de recall (às custas de ~4.000 FP). **Regra de ouro:** 100% em segurança é sinal vermelho para investigar os dados!
-            - **Baseline Trivial ("modelo burro"):** sempre chuta a classe mais frequente ("normal"). Com 1,43% de fraudes, ele já tira **98,6% de acurácia** com **0% de recall** — serve de régua mínima para saber se o modelo aprendeu algo.
-            - **Pegadinha da ordem dos argumentos (`y_true, y_pred`):** no `scikit-learn`, sempre passamos `(y_verdadeiro, y_previsto)`. Se você inverter para `(y_previsto, y_verdadeiro)`, o código **não dá erro**, mas **troca silenciosamente Precision por Recall**!
-            - **One-Hot Encoding (`pd.get_dummies`):** transforma categorias (`paypal`, `creditcard`, `storecredit`) em colunas `0`/`1`. *(Em produção, use `OneHotEncoder(handle_unknown="ignore")` ajustado apenas no treino.)*
-            - **Estratificação (`stratify=y`) & Validação Cruzada (`cv=5`):** com apenas 1,43% de fraudes, `stratify=y` garante a mesma proporção no treino e no teste; `cross_val_score(..., scoring='recall', cv=5)` testa em 5 partições diferentes para confirmar estabilidade.
-            - **F1-Score:** média harmônica entre Precision e Recall — despenca para perto de zero se **qualquer um dos dois** for muito baixo.
-            - **Custo do Erro (FN × FP):** o limiar ótimo é o de **menor prejuízo total** (`FN × custo_FN + FP × custo_FP`). E atenção: se o modelo for fraco e o custo de FN for próximo ao de FP (ex.: 2×), pode ser mais barato **não bloquear automaticamente** até melhorar as features!
-            - **Engenharia de Features:** sem `accountAgeDays`, no limiar 0,50 nenhum algoritmo passa de ~3,5% de precisão porque as 4 colunas restantes têm pouco sinal. Nenhum algoritmo mágico salva dados pobres!
+            ### 🎛️ Mapa completo do simulador (inclui os 5 exercícios do notebook)
+            > 💡 Para acompanhar o roteiro interativo passo a passo diretamente sobre os gráficos e tabelas, feche esta janela e clique no botão âmbar **`🧭 Tour Guiado (Passo a passo)`** no topo da página.
+
+            #### 1. Os 4 Cenários no topo
+            - **Ato 1: Vazamento (100%!):** mantém `accountAgeDays` para demonstrar o falso 100%.
+            - **Ato 2: Sem atalho (Burro):** remove `accountAgeDays` sem balancear (`98,5%` acurácia, `0%` recall).
+            - **Ato 3: Balanceado (LR):** ativa `class_weight="balanced"` (~70× mais peso para fraudes).
+            - **Extra: Árvore Balanceada:** substitui Regressão Logística por Árvore de Decisão (`max_depth=5`).
+
+            #### 2. Calculadora de Custo Financeiro (Exercício 1)
+            - Ajuste **Custo de 1 FN** e **Custo de 1 FP**: compare **20×** (R\\$ 2.000 vs R\\$ 100 → limiar ótimo `0.80`) contra **2×** (R\\$ 200 vs R\\$ 100 → nenhum limiar supera "sem modelo").
+
+            #### 3. Raio-X do Vazamento & Importância Padronizada
+            - Na tabela da esquerda, compare Mín/Máx entre Normal e Fraude. Na direita, na Regressão Logística, a coluna **Efeito padronizado (`coef × 1σ`)** corrige a diferença de escala entre as variáveis.
+
+            #### 4. Exercícios 2, 3, 4 e 5
+            - **Exercício 2 (`cv=5`):** expanda **🔁 Validação Cruzada** e clique para rodar 5-fold estratificado.
+            - **Exercício 3 (Random Forest):** em **⚙️ Personalizar Parâmetros**, selecione **Random Forest** com profundidade `0` (`None`, sem limite) para reproduzir exatamente o notebook (`Recall ~47,3%`).
+            - **Exercício 4 (Novas transações):** use o **🧪 Simulador de Nova Transação** para testar valores individuais (no Ato 1, troque *Idade da conta* de `1` para `2` dias).
+            - **Exercício 5 (Trabalho final):** defina em uma frase qual erro (FN ou FP) é mais caro no sistema de IA que você vai propor no curso.
             """
         )
 
@@ -508,9 +649,9 @@ def show_study_guide() -> None:
                 respondidas += 1
                 if choice == q["correta"]:
                     acertos += 1
-                    st.success(f"**✅ Correto!** {q['explicacao']}")
+                    st.success(f"**Correto.** {q['explicacao']}")
                 else:
-                    st.error(f"**❌ Quase lá!** Resposta certa: **{q['correta']}**. {q['explicacao']}")
+                    st.error(f"**Incorreto.** Resposta certa: **{q['correta']}**. {q['explicacao']}")
 
         if respondidas > 0:
             st.info(f"**Seu placar até agora:** {acertos} de {respondidas} respondidas corretas (total: {len(quiz_items)} perguntas).")
@@ -547,7 +688,16 @@ def render_app() -> None:
         }
         .kpi-card {
             background: #161b26; border: 1px solid #2b354b; border-radius: 10px;
-            padding: 10px 12px; min-width: 0;
+            padding: 10px 12px; min-width: 0; transition: opacity 0.2s ease, border-color 0.2s ease;
+        }
+        .kpi-card.kpi-focus {
+            background: #1b1d26; border: 2px solid #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
+        }
+        .kpi-card.kpi-dim { opacity: 0.42; }
+        .kpi-top { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+        .kpi-tag {
+            background: #3b2806; border: 1px solid #f59e0b; color: #fde68a;
+            font-size: 0.58rem; font-weight: 700; padding: 1px 5px; border-radius: 999px; white-space: nowrap;
         }
         .kpi-lbl { font-size: 0.72rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.03em; font-weight: 600; }
         .kpi-val { font-size: 1.5rem; font-weight: 700; line-height: 1.2; margin: 3px 0 2px; font-variant-numeric: tabular-nums; color: #f8fafc; }
@@ -576,6 +726,45 @@ def render_app() -> None:
             background: #1e3a5f !important;
             border-color: #7dd3fc !important;
         }
+        [class*="st-key-btn_tour"] button {
+            background: #362506 !important;
+            border-color: #f59e0b !important;
+            color: #fef3c7 !important;
+            font-weight: 600 !important;
+        }
+        [class*="st-key-btn_tour"] button:hover {
+            background: #4b3308 !important;
+            border-color: #fbbf24 !important;
+        }
+        .tour-bar {
+            background: #231a08; border: 1.5px solid #f59e0b; border-left: 5px solid #f59e0b;
+            border-radius: 10px; padding: 10px 14px; margin: 8px 0 10px;
+        }
+        .tour-bar-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+        .tour-bar-title { font-size: 0.94rem; font-weight: 700; color: #fef3c7; }
+        .tour-progress-bg { height: 6px; background: #3b2d13; border-radius: 999px; overflow: hidden; margin-top: 6px; }
+        .tour-progress-fg { height: 100%; background: linear-gradient(90deg, #f59e0b, #fbbf24); border-radius: 999px; }
+        .tour-spot {
+            background: #211808; border: 1.5px dashed #f59e0b; border-left: 5px solid #f59e0b;
+            border-radius: 10px; padding: 13px 16px; margin: 10px 0 12px;
+        }
+        .tour-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 7px; }
+        .tour-badge {
+            background: #3b2806; border: 1px solid #f59e0b; color: #fde68a;
+            font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+            padding: 3px 9px; border-radius: 999px;
+        }
+        .tour-step-pill { font-size: 0.76rem; color: #fcd34d; font-weight: 600; }
+        .tour-title { font-size: 1.02rem; font-weight: 700; color: #fffbeb; margin-bottom: 6px; }
+        .tour-body { font-size: 0.89rem; line-height: 1.52; color: #f1f5f9; margin-bottom: 9px; }
+        .tour-concept {
+            background: rgba(245, 158, 11, 0.10); border-left: 3px solid #fbbf24; border-radius: 6px;
+            padding: 8px 11px; font-size: 0.85rem; line-height: 1.5; color: #fef3c7;
+        }
+        .tour-mission {
+            background: rgba(251, 191, 36, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 6px;
+            padding: 8px 11px; margin-top: 9px; font-size: 0.86rem; line-height: 1.48; color: #fffbeb;
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -587,7 +776,7 @@ def render_app() -> None:
         "do **Prof. Dr. Ahirton Lopes** "
         "([repositório original](https://github.com/ahirtonlopes/AI-and-Robotics-Trends) · "
         "[notebook Demo 3](https://github.com/ahirtonlopes/AI-and-Robotics-Trends/blob/main/Notebooks/Demo3_Fraud_Detection.ipynb)). "
-        "Siga os 3 Atos abaixo ou abra **⚙️ Personalizar Parâmetros**."
+        "Use o **🧭 Tour Guiado** para um roteiro passo a passo ou explore os 3 Atos livremente."
     )
 
     # Detecta qual preset está ativo
@@ -603,8 +792,34 @@ def render_app() -> None:
     elif std_extra and ap["model_type"] == "dt" and not ap["include_account_age"] and ap["balanced"]:
         active_preset = 4
 
-    # 4 Presets + Guia de Estudo + Glossário (on_click, zero st.rerun!)
-    b1, b2, b3, b4, b5, b6 = st.columns([1.2, 1.2, 1.15, 1.15, 1.1, 0.85])
+    # Linha 1: Ferramentas de estudo (separadas dos cenários!)
+    tour_step = int(st.session_state.tour_step)
+    s1, s2, s3 = st.columns([1.45, 1.35, 0.7])
+    with s1:
+        if tour_step == 0:
+            st.button(
+                "🧭 Tour Guiado (Passo a passo)",
+                key="btn_tour_start",
+                use_container_width=True,
+                on_click=start_tour,
+                help="Roteiro guiado em 8 passos pela página inteira: vazamento (100%), modelo burro, balanceamento, custo financeiro 20× vs 2× e validação cruzada.",
+            )
+        else:
+            st.button(
+                f"✖️ Encerrar Tour Guiado ({tour_step}/{TOUR_TOTAL_STEPS})",
+                key="btn_tour_stop",
+                use_container_width=True,
+                on_click=end_tour,
+                help="Sai do modo guiado e volta para exploração livre.",
+            )
+    with s2:
+        if st.button("📘 Guia de Estudo & Quiz", key="btn_guide_d3", use_container_width=True, help="Abre conceitos, manual do simulador e quiz de múltipla escolha."):
+            show_study_guide()
+    with s3:
+        show_glossary = st.toggle("Glossário", key="toggle_glossary", value=False, help="Mostra os 8 conceitos-chave da Demo 3.")
+
+    # Linha 2: 4 Cenários da aula
+    b1, b2, b3, b4 = st.columns(4)
     with b1:
         st.button(
             "Ato 1: Vazamento (100%!)",
@@ -645,11 +860,18 @@ def render_app() -> None:
             args=(4,),
             help="Troca Regressão Logística por Árvore de Decisão balanceada (max_depth=5).",
         )
-    with b5:
-        if st.button("📘 Guia de Estudo", key="btn_guide_d3", use_container_width=True, help="Abre resumo dos conceitos + perguntas com respostas ocultas."):
-            show_study_guide()
-    with b6:
-        show_glossary = st.toggle("Glossário", key="toggle_glossary", value=False, help="Mostra os 8 conceitos-chave da Demo 3.")
+
+    if tour_step > 0:
+        t_title = TOUR_META[tour_step]
+        pct = int(round((tour_step / TOUR_TOTAL_STEPS) * 100))
+        st.markdown(
+            '<div class="tour-bar">'
+            f'<div class="tour-bar-top"><span class="tour-bar-title">🧭 MODO TOUR GUIADO — Passo {tour_step} de {TOUR_TOTAL_STEPS}: {t_title}</span>'
+            f'<a href="#tour-active-step" style="color:#fde68a;font-size:0.80rem;font-weight:700;text-decoration:underline;">Ir para o bloco em destaque ↓</a></div>'
+            f'<div class="tour-progress-bg"><div class="tour-progress-fg" style="width:{pct}%;"></div></div>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
 
     glossary_slot = st.empty()
     if show_glossary:
@@ -667,8 +889,8 @@ def render_app() -> None:
             unsafe_allow_html=True,
         )
 
-    # Parâmetros em st.form (só treina ao clicar no botão!)
-    with st.expander("⚙️ Personalizar Parâmetros (Vazamento/Features, Algoritmo e Split)", expanded=False):
+    # Parâmetros em st.form (abre automaticamente no Passo 8 do Tour!)
+    with st.expander("⚙️ Personalizar Parâmetros (Vazamento/Features, Algoritmo e Split)", expanded=(tour_step == 8)):
         with st.form("params_form", border=False):
             c1, c2, c3 = st.columns(3)
 
@@ -790,18 +1012,89 @@ def render_app() -> None:
         })
         st.session_state.history = st.session_state.history[:12]
 
-    # Grade responsiva de 6 KPIs (zero indentação para evitar <pre>!)
-    st.markdown(
-        '<div class="kpi-grid">'
-        f'<div class="kpi-card"><div class="kpi-lbl">Acurácia</div><div class="kpi-val accent">{m["accuracy"]:.1%}</div><div class="kpi-sub">Baseline burro: {base["accuracy"]:.1%}</div></div>'
-        f'<div class="kpi-card"><div class="kpi-lbl">Recall</div><div class="kpi-val good">{m["recall"]:.1%}</div><div class="kpi-sub">{m["tp"]} de {m["total_frauds"]} fraudes</div></div>'
-        f'<div class="kpi-card"><div class="kpi-lbl">Precision</div><div class="kpi-val">{m["precision"]:.1%}</div><div class="kpi-sub">Alertas que eram fraude</div></div>'
-        f'<div class="kpi-card"><div class="kpi-lbl">F1-Score</div><div class="kpi-val">{m["f1"]:.1%}</div><div class="kpi-sub">Equilíbrio Prec × Rec</div></div>'
-        f'<div class="kpi-card"><div class="kpi-lbl">Perdidas (FN)</div><div class="kpi-val bad">{m["fn"]:,}</div><div class="kpi-sub">Fraudes que passaram</div></div>'
-        f'<div class="kpi-card"><div class="kpi-lbl">Falsos (FP)</div><div class="kpi-val warn">{m["fp"]:,}</div><div class="kpi-sub">Clientes bons bloqueados</div></div>'
-        '</div>',
-        unsafe_allow_html=True,
-    )
+    # PASSOS 1, 3, 4 e 6 DO TOUR — diretamente sobre os 6 KPIs
+    kpi_focus: set[str] | None = None
+    if tour_step == 1:
+        kpi_focus = {"acc", "rec", "prec", "fn", "fp"}
+        render_tour_card(
+            step=1,
+            badge="👇 Olhe os indicadores destacados em âmbar logo abaixo (Ato 1)",
+            title="Ato 1: por que 100% de acerto em antifraude é sinal vermelho?",
+            body_html=(
+                f"Esta base tem <strong>{ds['total_rows']:,} transações</strong> e apenas <strong>{ds['total_frauds']} fraudes ({ds['pct_frauds']:.2%})</strong>. "
+                f"Com todas as colunas incluídas, o modelo obteve <strong>100,0% de Acurácia, 100,0% de Recall, 100,0% de Precision, 0 FN e 0 FP</strong>.<br><br>"
+                "Em problemas reais de fraude, erro zero sobre milhares de transações raramente significa que o modelo ficou perfeito — quase sempre indica <strong>vazamento de dados (Data Leakage)</strong> ou um atalho artificial da base."
+            ),
+            concept_html=(
+                "<strong>Regra de auditoria:</strong> diante de 100% no teste, cheque sempre (1) o baseline trivial, (2) a matriz de confusão e (3) se alguma coluna entrega a resposta diretamente."
+            ),
+            mission_html="Responda abaixo e avance para o Passo 2 para abrir o Raio-X das colunas.",
+        )
+        q3_ans = st.radio(
+            "Verificação rápida (Passo 1):",
+            options=[
+                "Aprovar para produção porque zerou FN e FP",
+                "Investigar os dados para procurar uma coluna que esteja vazando a resposta",
+            ],
+            index=None,
+            key="tour_q3",
+        )
+        if q3_ans is not None:
+            if q3_ans.startswith("Investigar"):
+                st.success("**Correto.** 100% em segurança é gatilho de investigação. Avance para o **Passo 2** para inspecionar o Raio-X das variáveis.")
+            else:
+                st.error("**Incorreto.** Colocar em produção sem auditar um modelo de 100% é um erro clássico: se o acerto vier de um atalho sintético, ele falha no primeiro dia real. Veja no **Passo 2**.")
+    elif tour_step == 3:
+        kpi_focus = {"acc", "rec", "fn"}
+        render_tour_card(
+            step=3,
+            badge="👇 Olhe os 3 blocos destacados abaixo (Ato 2 ativo)",
+            title="Ato 2: removendo o atalho — o choque do Baseline Trivial ('Modelo Burro')",
+            body_html=(
+                f"Removemos <code>accountAgeDays</code> no <strong>Ato 2</strong>. Olhe os 3 blocos destacados abaixo:<br>"
+                f"• <strong>Acurácia: {m['accuracy']:.1%}</strong> (quase idêntica ao Baseline burro de <strong>{base['accuracy']:.1%}</strong>).<br>"
+                f"• <strong>Recall: {m['recall']:.1%}</strong> e <strong>Perdidas (FN): {m['fn']:,} de {m['total_frauds']}</strong> — nenhuma fraude foi detectada!<br><br>"
+                "Como 98,6% das transações são legítimas, prever 'normal' para quase tudo minimiza o erro global sem aprender a reconhecer fraudes."
+            ),
+            concept_html=(
+                "<strong>Baseline Trivial:</strong> é a régua mínima de comparação. Qualquer modelo precisa superar esse piso no Recall — e não apenas empatar na Acurácia."
+            ),
+        )
+    elif tour_step == 4:
+        kpi_focus = {"rec", "prec", "fn", "fp"}
+        render_tour_card(
+            step=4,
+            badge="👇 Compare os 4 blocos destacados abaixo (Ato 3 ativo)",
+            title="Ato 3: Balanceamento (~70×) e o custo dos falsos positivos",
+            body_html=(
+                f"Ligamos <code>class_weight='balanced'</code> no <strong>Ato 3</strong>: como há apenas 1,43% de fraudes, cada erro em fraude passa a pesar <strong>~70 vezes mais</strong> no treino.<br><br>"
+                f"<strong>Resultado nos 4 blocos destacados abaixo:</strong> o <strong>Recall saltou de 0% para {m['recall']:.1%}</strong> ({m['tp']}/{m['total_frauds']} fraudes pegas), "
+                f"mas <strong>Falsos (FP)</strong> explodiu para <strong>{m['fp']:,} clientes legítimos bloqueados</strong> — derrubando a <strong>Precision</strong> para apenas <strong>{m['precision']:.1%}</strong>."
+            ),
+            concept_html=(
+                "<strong>Trade-off em desbalanceamento extremo:</strong> no limiar padrão <code>0.50</code>, quase 97% dos alertas são falsos positivos. "
+                "No <strong>Passo 5</strong>, vamos traduzir FN e FP para reais (R$) na Calculadora de Custo."
+            ),
+        )
+    elif tour_step == 6:
+        kpi_focus = {"rec", "prec", "fp"}
+        render_tour_card(
+            step=6,
+            badge="👇 Compare os 3 blocos destacados abaixo (Árvore Balanceada ativa)",
+            title="Trocando o algoritmo: Árvore de Decisão e Random Forest (Exercício 3)",
+            body_html=(
+                f"Trocamos Regressão Logística por <strong>Árvore de Decisão balanceada</strong> (<code>max_depth=5</code>). "
+                f"Veja nos blocos abaixo: <strong>Recall = {m['recall']:.1%}</strong>, <strong>Falsos (FP) = {m['fp']:,}</strong>, mas a <strong>Precision continua em {m['precision']:.1%}</strong>.<br><br>"
+                "Mesmo testando <strong>Random Forest</strong> (Exercício 3 — disponível em <em>Personalizar Parâmetros</em> com profundidade <code>0 = sem limite</code>), a precisão no limiar 0,50 continua perto de ~3%."
+            ),
+            concept_html=(
+                "<strong>Engenharia de Features:</strong> trocar de algoritmo não cria informação que não existe nas colunas. "
+                "Para subir a precisão de verdade em antifraude, seria necessário coletar novos sinais (valor da compra, IP/geolocalização, dispositivo, velocidade de compras)."
+            ),
+        )
+
+    # Grade responsiva de 6 KPIs
+    render_kpi_grid(m, base, focus_keys=kpi_focus)
 
     # Leitura rápida contextual
     if cfg["include_account_age"] and m["recall"] >= 0.99 and m["precision"] >= 0.99:
@@ -836,6 +1129,26 @@ def render_app() -> None:
     with col_cv:
         st.subheader("Trade-off por Limiar (Recall × Precision)")
         st.pyplot(plot_tradeoff_curve(res["curve"], threshold), use_container_width=True)
+
+    # PASSO 5 DO TOUR — diretamente acima da Calculadora de Custo Financeiro (Exercício 1)
+    if tour_step == 5:
+        render_tour_card(
+            step=5,
+            badge="👇 Use a Calculadora de Custo Financeiro logo abaixo (Exercício 1)",
+            title="Custo do erro em R$: quando o modelo economiza — e quando dá prejuízo",
+            body_html=(
+                "A curva abaixo converte cada limiar em prejuízo total: <code>FN × custo_FN + FP × custo_FP</code>.<br>"
+                "• <strong>Cenário 20× (R$ 2.000 por fraude vs R$ 100 por alarme falso):</strong> no limiar <code>0.50</code>, o excesso de 4.003 FP custa <strong>R$ 406.300</strong> — mais caro que não usar modelo (<strong>R$ 224.000</strong>)! "
+                "Já no limiar <code>0.80</code>, o prejuízo cai para <strong>R$ 181.700</strong>.<br>"
+                "• <strong>Cenário 2× (Exercício 1 — R$ 200 vs R$ 100):</strong> reduza o custo da fraude para R$ 200 abaixo e veja que <strong>nenhum limiar vence 'sem modelo'</strong>!"
+            ),
+            concept_html=(
+                "<strong>Decisão financeira do limiar:</strong> em antifraude, não basta escolher um limiar — é preciso verificar se, na razão de custos do negócio, o modelo gera economia líquida."
+            ),
+            mission_html=(
+                "<strong>Experimento:</strong> clique em <em>Aplicar melhor limiar financeiro (0.80)</em> abaixo e depois reduza o slider de FN para <strong>R$ 200</strong> (razão 2×) para ver o alerta de viabilidade."
+            ),
+        )
 
     # Calculadora Interativa de Custo Financeiro (Exercício 1 da Aula!)
     st.subheader("💰 Calculadora de Custo Financeiro (Exercício 1 da Aula)")
@@ -922,6 +1235,23 @@ def render_app() -> None:
             "contra **2× mais cara** (R\\$ 200 vs R\\$ 100)!"
         )
 
+    # PASSO 2 DO TOUR — diretamente acima do Raio-X do Vazamento e Pesos/Importância
+    if tour_step == 2:
+        render_tour_card(
+            step=2,
+            badge="👇 Olhe as duas tabelas abaixo: Raio-X do Vazamento e Pesos",
+            title="Descobrindo o vazamento primário (accountAgeDays) e o secundário (paymentMethodAgeDays)",
+            body_html=(
+                "Olhe a tabela da esquerda (<strong>Raio-X do Vazamento</strong>):<br>"
+                "• <strong>Vazamento primário — <code>accountAgeDays</code>:</strong> 100% das fraudes têm exatamente <code>1.00</code> dia, enquanto todas as compras normais começam em <code>2.00</code> dias. Uma única regra (<code>&lt;= 1.5</code>) zera o erro na base sintética, mas um fraudador real só esperaria 2 dias.<br>"
+                "• <strong>Vazamento secundário — <code>paymentMethodAgeDays</code>:</strong> 100% das fraudes têm <code>&lt; 1.00</code> dia (uma conta de 1 dia não pode ter cartão mais antigo).<br><br>"
+                "Na tabela da direita (<strong>Pesos / Importância</strong>), usamos o <strong>Efeito padronizado (<code>coef × 1σ</code>)</strong> para colocar todas as variáveis na mesma escala — mostrando o domínio absoluto de <code>accountAgeDays</code>."
+            ),
+            concept_html=(
+                "<strong>One-Hot Encoding:</strong> repare nas colunas <code>paymentMethod_creditcard</code>, <code>paypal</code> e <code>storecredit</code> — a coluna de texto foi convertida em 3 colunas binárias (0/1) para entrar na Regressão Logística."
+            ),
+        )
+
     # Raio-X do vazamento + Importância das variáveis
     col_leak, col_imp = st.columns(2)
     with col_leak:
@@ -954,8 +1284,27 @@ def render_app() -> None:
                 "Importância relativa (%) de cada variável nas divisões da árvore/floresta."
             )
 
-    # Exercício 2 do Notebook: Validação Cruzada 5-Fold (on-demand para manter carga inicial instantânea)
-    with st.expander("🔁 Exercício 2 do Notebook — Validação Cruzada (`cross_val_score`, 5-fold)", expanded=False):
+    # PASSO 7 DO TOUR — acima da Validação Cruzada (Exercício 2) e Simulador de Nova Transação (Exercício 4)
+    if tour_step == 7:
+        render_tour_card(
+            step=7,
+            badge="👇 Teste os Exercícios 2 (cv=5) e 4 (Nova Transação) logo abaixo",
+            title="Estabilidade com Validação Cruzada (cv=5) e teste de novas transações",
+            body_html=(
+                "• <strong>Exercício 2 — Validação Cruzada (<code>cross_val_score</code>, 5-fold):</strong> com apenas 560 fraudes na base, uma única divisão 80/20 pode oscilar. "
+                "Clique no botão abaixo para treinar e testar o modelo atual em <strong>5 partições estratificadas diferentes</strong> e conferir média e desvio-padrão do Recall.<br>"
+                "• <strong>Exercício 4 — Simulador de Nova Transação:</strong> monte transações individuais abaixo para observar a probabilidade de fraude devolvida pelo modelo (<code>predict_proba</code>). "
+                "<em>Nota: <code>localTime</code> usa a escala numérica transformada da base original (0,42 a 5,04).</em>"
+            ),
+            concept_html=(
+                "<strong>Nota técnica sobre métricas:</strong> no <code>scikit-learn</code>, a ordem correta é sempre <code>(y_verdadeiro, y_previsto)</code>. "
+                "Inverter os argumentos em <code>precision_score(y_pred, y_test)</code> devolve silenciosamente o <strong>Recall</strong> no lugar da Precision."
+            ),
+            mission_html="Clique em <em>Rodar cross_val_score (cv=5) agora</em> e teste variar <em>Idade do pagamento</em> no simulador abaixo.",
+        )
+
+    # Exercício 2 do Notebook: Validação Cruzada 5-Fold (abre automaticamente no Passo 7!)
+    with st.expander("🔁 Exercício 2 do Notebook — Validação Cruzada (`cross_val_score`, 5-fold)", expanded=(tour_step == 7)):
         st.caption(
             "Um único split 80/20 pode dar sorte ou azar com apenas 560 fraudes. "
             "Rode 5-fold estratificado (`scoring='recall'`) sobre a configuração atual para verificar se o Recall se mantém!"
@@ -1010,6 +1359,26 @@ def render_app() -> None:
         if not cfg["include_account_age"]:
             st.caption("*(Nota: neste cenário `accountAgeDays` foi removida do treino, então mudar a idade da conta não altera o resultado.)*")
 
+    # PASSO 8 DO TOUR — acima do Histórico de Experimentos (e com Parâmetros Avançados abertos no topo!)
+    if tour_step == 8:
+        render_tour_card(
+            step=8,
+            badge="👇 Último passo — Histórico comparativo abaixo e Parâmetros abertos no topo",
+            title="Comparando experimentos, Random Forest (Exercício 3) e Trabalho Final (Exercício 5)",
+            body_html=(
+                "A tabela <strong>Histórico de Experimentos</strong> abaixo registra cada ato, algoritmo e limiar percorrido nesta sessão.<br><br>"
+                "No painel <strong>⚙️ Personalizar Parâmetros</strong> (aberto no topo), você pode executar os exercícios complementares:<br>"
+                "• <strong>Exercício 2:</strong> desmarque e marque <code>stratify=y</code> para ver a proporção de fraudes no teste oscilar sem estratificação.<br>"
+                "• <strong>Exercício 3:</strong> troque o modelo para <strong>Random Forest</strong> com profundidade <code>0</code> (sem limite = <code>None</code>) e compare no Histórico com a Regressão Logística e a Árvore."
+            ),
+            concept_html=(
+                "<strong>Exercício 5 (Trabalho final do MBA):</strong> defina em uma frase qual erro custa mais caro no sistema de IA que você pretende propor no curso — deixar passar um ataque/fraude (FN) ou gerar um bloqueio/alarme falso (FP) — e por quê."
+            ),
+            mission_html=(
+                "Clique em <strong>🧠 Abrir Quiz no Guia de Estudo</strong> abaixo para testar os 6 conceitos ou em <strong>✖️ Sair do tour</strong> para exploração livre."
+            ),
+        )
+
     # Histórico
     st.subheader("Histórico de Experimentos (sua sessão)")
     st.dataframe(pd.DataFrame(st.session_state.history), hide_index=True, use_container_width=True)
@@ -1022,6 +1391,28 @@ def render_app() -> None:
         "Base de dados: `payment_fraud.csv` (Kaggle `pwnpen/payment`). "
         "Código desta adaptação interativa em [ztgustavo/demo3-fraud-lab](https://github.com/ztgustavo/demo3-fraud-lab) sob licença MIT."
     )
+
+    # Auto-scroll suave para o bloco ativo do Tour somente quando o passo muda!
+    if tour_step > 0 and st.session_state.tour_last_scrolled != st.session_state.tour_scroll_nonce:
+        st.session_state.tour_last_scrolled = st.session_state.tour_scroll_nonce
+        components.html(
+            f"""
+            <script>
+            (function() {{
+                var nonce = {int(st.session_state.tour_scroll_nonce)};
+                setTimeout(function() {{
+                    try {{
+                        var el = window.parent.document.getElementById('tour-active-step');
+                        if (el) {{
+                            el.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
+                        }}
+                    }} catch (e) {{}}
+                }}, 180);
+            }})();
+            </script>
+            """,
+            height=0,
+        )
 
 
 if __name__ == "__main__":
